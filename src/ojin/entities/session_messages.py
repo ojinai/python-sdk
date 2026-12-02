@@ -14,6 +14,9 @@ class MessageType(str, Enum):
     INTERACTION_INPUT = "interactionInput"
     SESSION_UPDATE = "sessionUpdate"
     CANCEL_INTERACTION = "cancelInteraction"
+    HOLD_OUTPUT = "holdOutput"
+    RELEASE_OUTPUT = "releaseOutput"
+    DISCARD_OUTPUT = "discardOutput"
 
     # Proxy -> Client Messages
     SESSION_READY = "sessionReady"
@@ -96,6 +99,12 @@ class SessionUpdateMessage(BaseModel):
 
     type: MessageType = MessageType.SESSION_UPDATE
     payload: SessionUpdatePayload
+
+
+class OutputControlMessage(BaseModel):
+    """Payload-free output-hold control message (``holdOutput`` and its siblings)."""
+
+    type: MessageType
 
 
 class SessionReadyMessage(BaseModel):
