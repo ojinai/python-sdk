@@ -511,8 +511,8 @@ class Synchronizer:
         old sentinel meaning "give up"): with a silent-head lead the caller
         turns it into a negative shift.
 
-        Confidence rules, calibrated against real staging envelopes (session
-        4e35f6826fa5: true offsets scored err ratios 0.03-4.5x the strict
+        Confidence rules, calibrated against real recorded envelopes (recorded
+        session: true offsets scored err ratios 0.03-4.5x the strict
         tolerance while wrong offsets scored 87-374x, with best-vs-second-best
         margins of 47-3000x):
         - The head is preferred whenever it is within the strict tolerance

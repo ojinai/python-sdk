@@ -1,0 +1,103 @@
+name: public-guard
+
+# Keeps internal references and secrets out of this public repository.
+# 1. gitleaks (pinned) over the commits being added.
+# 2. Generic pattern check. If the repo or org secret PUBLIC_GUARD_PATTERNS exists
+#    (newline-separated regexes, maintained privately by the Ojin team) it is applied too.
+# A line may carry "public-guard: allow <reason>" for a justified exception.
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    env:
+      PUBLIC_GUARD_PATTERNS: ${{ secrets.PUBLIC_GUARD_PATTERNS }}
+      GITLEAKS_VERSION: "8.30.0"
+      GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Work out the commit range
+        id: range
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "range=${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$zero" ] \
+               && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            echo "range=${{ github.event.before }}..${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "range=" >> "$GITHUB_OUTPUT"   # whole history
+          fi
+
+      - name: gitleaks
+        run: |
+          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gl" && tar -xzf gitleaks.tgz -C "$RUNNER_TEMP/gl" gitleaks
+          range="${{ steps.range.outputs.range }}"
+          if [ -n "$range" ]; then
+            "$RUNNER_TEMP/gl/gitleaks" git --log-opts="$range" --redact --no-banner --exit-code 1 .
+          else
+            "$RUNNER_TEMP/gl/gitleaks" git --redact --no-banner --exit-code 1 .
+          fi
+
+      - name: Pattern check
+        env:
+          RANGE: ${{ steps.range.outputs.range }}
+        run: |
+          if [ -z "$PUBLIC_GUARD_PATTERNS" ]; then
+            echo "::notice::PUBLIC_GUARD_PATTERNS is not available here (missing secret, or a pull request from a fork); running the generic checks only."
+          fi
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          generic = [
+              ("internal-stage-name", r"stag" + r"ing"),  # public-guard: allow generic pattern of the guard itself
+              ("local-user-path", r"/Users/[A-Za-z0-9._-]+"),
+              ("slack-archive-link", r"slack\.com/(archives|team|files)/"),
+              ("key-shape", r"\b(AKIA[0-9A-Z]{16}|(ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})"),
+              ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+          ]
+          pats = [(n, re.compile(r, re.I)) for n, r in generic]
+          extra = [l.strip() for l in os.environ.get("PUBLIC_GUARD_PATTERNS", "").splitlines() if l.strip() and not l.startswith("#")]
+          pats += [("private-pattern-%d" % i, re.compile(r, re.I)) for i, r in enumerate(extra, 1)]
+          allow = re.compile(r"public-guard:\s*allow\s+\S")
+          rng = os.environ.get("RANGE", "")
+          hits = []
+          def check(path, line, text, ref):
+              if allow.search(text):
+                  return
+              for n, rx in pats:
+                  if rx.search(text):
+                      hits.append("%s:%s: %s%s" % (path, line, n, ref))
+          args = [rng] if rng else ["--all"]
+          out = subprocess.run(["git", "log", "-p", "-U0", "--no-color", "--format=@@C %h"] + args,
+                               capture_output=True, text=True, errors="replace").stdout
+          c = path = ""; ln = 0
+          for raw in out.splitlines():
+              if raw.startswith("@@C "): c = raw[4:]
+              elif raw.startswith("+++ "): path = raw[6:] if raw.startswith("+++ b/") else raw[4:]
+              elif raw.startswith("@@"):
+                  m = re.match(r"@@ -\S+ \+(\d+)", raw); ln = int(m.group(1)) if m else 0
+              elif raw.startswith("+") and not raw.startswith("+++"):
+                  check(path, ln, raw[1:], " (commit %s)" % c); ln += 1
+          seen = []
+          for h in hits:
+              if h not in seen:
+                  seen.append(h); print("::error::" + h)
+          if seen:
+              print("public-guard: %d hit(s). Matched text is never printed." % len(seen))
+              sys.exit(1)
+          print("public-guard: clean")
+          PY

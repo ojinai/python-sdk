@@ -557,7 +557,7 @@ def test_deferred_align_reset_on_interrupt() -> None:
 
 
 # ----------------------------------------------------------------------
-# Regression fixtures: REAL RMS envelopes from staging session 4e35f6826fa5
+# Regression fixtures: REAL RMS envelopes from a recorded session
 # (the two turn entries that stayed ±40 ms off because alignment never fired)
 # ----------------------------------------------------------------------
 
@@ -615,13 +615,13 @@ def _run_session_entry(buffer_rms, frame_rms, trigger_type=1):
 
 
 def test_real_envelope_run4_post_barge_in_trims_one() -> None:
-    """Session 4e35f6826fa5 run 4: +40 ms skew → deferred trim of +1 frame."""
+    """Recorded session run 4: +40 ms skew → deferred trim of +1 frame."""
     shifts = _run_session_entry(RUN4_BUFFER, RUN4_FRAMES, trigger_type=3)
     assert +1 in shifts and -1 not in shifts
 
 
 def test_real_envelope_run2_natural_entry_prepends_one() -> None:
-    """Session 4e35f6826fa5 run 2: -40 ms skew → deferred prepend of 1 frame."""
+    """Recorded session run 2: -40 ms skew → deferred prepend of 1 frame."""
     shifts = _run_session_entry(RUN2_BUFFER, RUN2_FRAMES, trigger_type=1)
     assert -1 in shifts and +1 not in shifts
 

@@ -14,11 +14,8 @@ Zero-dependency on purpose (no numpy/opencv, unlike ``ojin.stv``) so a bot can
 import it anywhere.
 
 CONTRACT: ``AVATAR_PARTICIPANT_USER_NAME`` MUST match ``_AVATAR_USER_NAME`` in
-``inference-server/server/webrtc/daily_room_publisher.py``, the identity the C++
-LiveKit provider expects (``inference-server/cpp/src/webrtc/webrtc_livekit.cpp``),
-and ``LIVEKIT_AVATAR_IDENTITY`` in
-``core-api/src/agents/session/livekit-rooms.service.ts``. If one changes they all
-must, or bots start capturing the avatar's audio again.
+the Ojin server's avatar identity (the name the server publishes the avatar
+under in Daily and LiveKit rooms). If one changes they all must, or bots start capturing the avatar's audio again.
 
 The contract covers WHEN the name is set as well as its value, and the two
 providers arrive there very differently:

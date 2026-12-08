@@ -140,9 +140,7 @@ All notable changes to `ojin-client` are documented here. The format follows
 ## 0.10.0 - 2026-07-24
 
 ### Changed
-- **BREAKING — direct-WebRTC protocol v2** (DR-006 incl. the 2026-07-24
-  amendment; lockstep with inference-server 0.12.0 and inference-proxy
-  0.7.0): negotiation collapses into the connect exchange.
+- **BREAKING — direct-WebRTC protocol v2** (lockstep with the matching Ojin server release): negotiation collapses into the connect exchange.
   `OjinSTVWebRTCClient` declares its `WebRTCSettings` in the WebSocket
   **upgrade request** — non-secret fields as URL-encoded query params
   (`webrtc_version`, `webrtc_provider`, `webrtc_room_url`,
@@ -227,7 +225,7 @@ All notable changes to `ojin-client` are documented here. The format follows
 
 ### Fixed
 - Lip-sync: swap-time alignment now actually fires at real turn entries. Two
-  production blockers, measured from staging traces: (a) at a real turn entry
+  production blockers, measured from real-session traces: (a) at a real turn entry
   the video queue is only 1-2 frames deep (just-in-time delivery), so the swap
   tick never had the 4 audible frames the anchor guard demands — alignment was
   silently skipped on every turn (0 `swap_align_trim` events across whole
@@ -241,13 +239,13 @@ All notable changes to `ojin-client` are documented here. The format follows
   margin (8x) under a loose sanity cap (25%), so confidence comes from how
   uniquely the signature localizes, not from an absolute error bar. Regression
   tests replay the exact RMS envelopes captured from the two misaligned turn
-  entries of staging session 4e35f6826fa5.
+  entries of a recorded session.
 - Lip-sync: `start_turn` no longer sends the previous turn's resampler tail to
   the server. The tail (last ~30-70 ms held by the soxr filter) belongs to
   audio that played seconds ago; sending it at the next turn boundary landed it
   at the head of the new turn's server feed, where the server rendered it as
   1-2 near-zero speech frames the local buffer does not have — a constant
-  40-80 ms video-late offset for the whole turn. Measured on staging: every
+  40-80 ms video-late offset for the whole turn. Measured on real sessions: every
   natural-turn entry was offset by exactly the flushed tail's duration, while
   barge-in turns (whose interrupt path already discards the tail) were clean.
   The boundary still flushes the filter so the new turn starts from clean

@@ -56,7 +56,7 @@ src/ojin/
 tests/                        # pytest suite
 ├── stv/                      #   high-level client unit tests
 ├── integration/             #   live end-to-end tests (start a local server)
-└── mock/                     #   inference-proxy mock used by the tests
+└── mock/                     #   server mock used by the tests
 ```
 
 ## Checks: run these before you push
