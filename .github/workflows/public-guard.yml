@@ -4,6 +4,8 @@ name: public-guard
 # 1. gitleaks (pinned) over the commits being added.
 # 2. Generic pattern check. If the repo or org secret PUBLIC_GUARD_PATTERNS exists
 #    (newline-separated regexes, maintained privately by the Ojin team) it is applied too.
+# 3. Empty-setting check: an uncommented `X=` in an example env file defeats a fallback read of X
+#    (os.getenv("X", "d"), process.env.X ?? "d"). Use `os.getenv("X") or "d"` / `process.env.X || "d"` or comment the line out.
 # A line may carry "public-guard: allow <reason>" for a justified exception.
 
 on:
@@ -100,4 +102,82 @@ jobs:
               print("public-guard: %d hit(s). Matched text is never printed." % len(seen))
               sys.exit(1)
           print("public-guard: clean")
+          PY
+
+      - name: Empty-setting check
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          ALLOW = re.compile(r"public-guard:\s*allow\s+\S")
+          MAX_BYTES = 2_000_000
+
+          # --- env-defaults check (BEGIN: kept identical to the embedded copy in public-guard.yml; test_guard.py checks) ---
+          ENV_FILE = re.compile(r"^(\.?env(\..+)?\.(example|sample|template|dist)|example\.env)$", re.I)
+          ENV_EMPTY = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"\"|'')?\s*(?:#.*)?$")
+          CODE_EXT = (".py", ".js", ".ts", ".tsx", ".mjs")
+          PY_READ = re.compile(r"""\b(?:getenv|environ\.get)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*,\s*""")
+          JS_READ = re.compile(r"""\b(?:process\.env|import\.meta\.env)(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\])\s*\?\?\s*""")
+
+
+          def env_empty_keys(files):
+              """files: {path: bytes}. Returns {KEY: [example paths]} for uncommented empty keys of example env files."""
+              keys = {}
+              for path, data in files.items():
+                  if not ENV_FILE.match(path.rsplit("/", 1)[-1]):
+                      continue
+                  for raw in data.decode("utf-8", "replace").splitlines():
+                      m = ENV_EMPTY.match(raw)
+                      if m and not ALLOW.search(raw):
+                          keys.setdefault(m.group(1), []).append(path)
+              return keys
+
+
+          def _py_unsafe(line, m):
+              rest = line[m.end():]
+              if re.match(r"(None|\"\"|'')\s*\)", rest):
+                  return False  # explicit None or empty default: nothing to defeat
+              depth, i = 1, 0
+              while i < len(rest) and depth:
+                  depth += {"(": 1, ")": -1}.get(rest[i], 0)
+                  i += 1
+              return not re.match(r"\s*or\b", rest[i:])  # `os.getenv("X", "d") or "d"` is the safe form
+
+
+          def env_default_hits(files):
+              keys = env_empty_keys(files)
+              hits = []
+              if not keys:
+                  return hits
+              for path, data in files.items():
+                  if not path.endswith(CODE_EXT):
+                      continue
+                  py = path.endswith(".py")
+                  # an example file only governs code in its own folder tree
+                  scope = {k: [e for e in v if "/" not in e or path.startswith(e.rsplit("/", 1)[0] + "/")] for k, v in keys.items()}
+                  for ln, raw in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+                      if ALLOW.search(raw):
+                          continue
+                      for m in (PY_READ if py else JS_READ).finditer(raw):
+                          key = m.group(1) if py else (m.group(1) or m.group(2))
+                          if not scope.get(key) or (py and not _py_unsafe(raw, m)):
+                              continue
+                          if not py and re.match(r"(null|undefined|\"\"|'')\s*[;,)\s]*$", raw[m.end():].strip()):
+                              continue
+                          fix = ('os.getenv("%s") or <default>' % key) if py else ("process.env.%s || <default>" % key)
+                          hits.append("%s:%d: env-empty-default %s (%s has an uncommented empty %s=, which defeats the fallback; "
+                                      "use `%s`, or comment the example line out)" % (path, ln, key, scope[key][0], key, fix))
+              return hits
+          # --- env-defaults check (END) ---
+
+          files = {}
+          for p in subprocess.run(["git", "ls-files", "-z"], capture_output=True).stdout.decode("utf-8", "replace").split("\0"):
+              if p and os.path.isfile(p) and not os.path.islink(p) and os.path.getsize(p) <= MAX_BYTES:
+                  files[p] = open(p, "rb").read()
+          hits = env_default_hits(files)
+          for h in hits:
+              print("::error::" + h)
+          if hits:
+              print("public-guard env-defaults: %d hit(s)." % len(hits))
+              sys.exit(1)
+          print("public-guard env-defaults: clean")
           PY
