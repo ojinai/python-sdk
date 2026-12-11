@@ -15,7 +15,8 @@ import it anywhere.
 
 CONTRACT: ``AVATAR_PARTICIPANT_USER_NAME`` MUST match ``_AVATAR_USER_NAME`` in
 the Ojin server's avatar identity (the name the server publishes the avatar
-under in Daily and LiveKit rooms). If one changes they all must, or bots start capturing the avatar's audio again.
+under in Daily and LiveKit rooms). If one changes they all must, or bots
+start capturing the avatar's audio again.
 
 The contract covers WHEN the name is set as well as its value, and the two
 providers arrive there very differently:
