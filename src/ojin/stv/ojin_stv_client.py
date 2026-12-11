@@ -400,7 +400,7 @@ class OjinSTVClient(OutboundFeedMixin):
         # would land it at the HEAD of the new turn's server feed, where the
         # server renders it as 1-2 near-zero speech frames the local buffer does
         # not have — measured as a constant 40-80 ms video-late offset for the
-        # whole turn (staging session d65312d758f0: every natural-turn entry was
+        # whole turn (recorded session: every natural-turn entry was
         # offset by exactly the flushed tail's duration; barge-in turns, whose
         # interrupt path already discards the tail, were clean). Dropping it
         # only shortens the rendered tail of the PREVIOUS turn by ~1 frame —

@@ -1,0 +1,183 @@
+name: public-guard
+
+# Keeps internal references and secrets out of this public repository.
+# 1. gitleaks (pinned) over the commits being added.
+# 2. Generic pattern check. If the repo or org secret PUBLIC_GUARD_PATTERNS exists
+#    (newline-separated regexes, maintained privately by the Ojin team) it is applied too.
+# 3. Empty-setting check: an uncommented `X=` in an example env file defeats a fallback read of X
+#    (os.getenv("X", "d"), process.env.X ?? "d"). Use `os.getenv("X") or "d"` / `process.env.X || "d"` or comment the line out.
+# A line may carry "public-guard: allow <reason>" for a justified exception.
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    env:
+      PUBLIC_GUARD_PATTERNS: ${{ secrets.PUBLIC_GUARD_PATTERNS }}
+      GITLEAKS_VERSION: "8.30.0"
+      GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Work out the commit range
+        id: range
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "range=${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "$zero" ] \
+               && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            echo "range=${{ github.event.before }}..${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "range=" >> "$GITHUB_OUTPUT"   # whole history
+          fi
+
+      - name: gitleaks
+        run: |
+          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gl" && tar -xzf gitleaks.tgz -C "$RUNNER_TEMP/gl" gitleaks
+          range="${{ steps.range.outputs.range }}"
+          if [ -n "$range" ]; then
+            "$RUNNER_TEMP/gl/gitleaks" git --log-opts="$range" --redact --no-banner --exit-code 1 .
+          else
+            "$RUNNER_TEMP/gl/gitleaks" git --redact --no-banner --exit-code 1 .
+          fi
+
+      - name: Pattern check
+        env:
+          RANGE: ${{ steps.range.outputs.range }}
+        run: |
+          if [ -z "$PUBLIC_GUARD_PATTERNS" ]; then
+            echo "::notice::PUBLIC_GUARD_PATTERNS is not available here (missing secret, or a pull request from a fork); running the generic checks only."
+          fi
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          generic = [
+              ("internal-stage-name", r"stag" + r"ing"),  # public-guard: allow generic pattern of the guard itself
+              ("local-user-path", r"/Users/[A-Za-z0-9._-]+"),
+              ("slack-archive-link", r"slack\.com/(archives|team|files)/"),
+              ("key-shape", r"\b(AKIA[0-9A-Z]{16}|(ghp|gho|ghs|ghu)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})"),
+              ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+          ]
+          pats = [(n, re.compile(r, re.I)) for n, r in generic]
+          extra = [l.strip() for l in os.environ.get("PUBLIC_GUARD_PATTERNS", "").splitlines() if l.strip() and not l.startswith("#")]
+          pats += [("private-pattern-%d" % i, re.compile(r, re.I)) for i, r in enumerate(extra, 1)]
+          allow = re.compile(r"public-guard:\s*allow\s+\S")
+          rng = os.environ.get("RANGE", "")
+          hits = []
+          def check(path, line, text, ref):
+              if allow.search(text):
+                  return
+              for n, rx in pats:
+                  if rx.search(text):
+                      hits.append("%s:%s: %s%s" % (path, line, n, ref))
+          args = [rng] if rng else ["--all"]
+          out = subprocess.run(["git", "log", "-p", "-U0", "--no-color", "--format=@@C %h"] + args,
+                               capture_output=True, text=True, errors="replace").stdout
+          c = path = ""; ln = 0
+          for raw in out.splitlines():
+              if raw.startswith("@@C "): c = raw[4:]
+              elif raw.startswith("+++ "): path = raw[6:] if raw.startswith("+++ b/") else raw[4:]
+              elif raw.startswith("@@"):
+                  m = re.match(r"@@ -\S+ \+(\d+)", raw); ln = int(m.group(1)) if m else 0
+              elif raw.startswith("+") and not raw.startswith("+++"):
+                  check(path, ln, raw[1:], " (commit %s)" % c); ln += 1
+          seen = []
+          for h in hits:
+              if h not in seen:
+                  seen.append(h); print("::error::" + h)
+          if seen:
+              print("public-guard: %d hit(s). Matched text is never printed." % len(seen))
+              sys.exit(1)
+          print("public-guard: clean")
+          PY
+
+      - name: Empty-setting check
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          ALLOW = re.compile(r"public-guard:\s*allow\s+\S")
+          MAX_BYTES = 2_000_000
+
+          # --- env-defaults check (BEGIN: kept identical to the embedded copy in public-guard.yml; test_guard.py checks) ---
+          ENV_FILE = re.compile(r"^(\.?env(\..+)?\.(example|sample|template|dist)|example\.env)$", re.I)
+          ENV_EMPTY = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"\"|'')?\s*(?:#.*)?$")
+          CODE_EXT = (".py", ".js", ".ts", ".tsx", ".mjs")
+          PY_READ = re.compile(r"""\b(?:getenv|environ\.get)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*,\s*""")
+          JS_READ = re.compile(r"""\b(?:process\.env|import\.meta\.env)(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\])\s*\?\?\s*""")
+
+
+          def env_empty_keys(files):
+              """files: {path: bytes}. Returns {KEY: [example paths]} for uncommented empty keys of example env files."""
+              keys = {}
+              for path, data in files.items():
+                  if not ENV_FILE.match(path.rsplit("/", 1)[-1]):
+                      continue
+                  for raw in data.decode("utf-8", "replace").splitlines():
+                      m = ENV_EMPTY.match(raw)
+                      if m and not ALLOW.search(raw):
+                          keys.setdefault(m.group(1), []).append(path)
+              return keys
+
+
+          def _py_unsafe(line, m):
+              rest = line[m.end():]
+              if re.match(r"(None|\"\"|'')\s*\)", rest):
+                  return False  # explicit None or empty default: nothing to defeat
+              depth, i = 1, 0
+              while i < len(rest) and depth:
+                  depth += {"(": 1, ")": -1}.get(rest[i], 0)
+                  i += 1
+              return not re.match(r"\s*or\b", rest[i:])  # `os.getenv("X", "d") or "d"` is the safe form
+
+
+          def env_default_hits(files):
+              keys = env_empty_keys(files)
+              hits = []
+              if not keys:
+                  return hits
+              for path, data in files.items():
+                  if not path.endswith(CODE_EXT):
+                      continue
+                  py = path.endswith(".py")
+                  # an example file only governs code in its own folder tree
+                  scope = {k: [e for e in v if "/" not in e or path.startswith(e.rsplit("/", 1)[0] + "/")] for k, v in keys.items()}
+                  for ln, raw in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+                      if ALLOW.search(raw):
+                          continue
+                      for m in (PY_READ if py else JS_READ).finditer(raw):
+                          key = m.group(1) if py else (m.group(1) or m.group(2))
+                          if not scope.get(key) or (py and not _py_unsafe(raw, m)):
+                              continue
+                          if not py and re.match(r"(null|undefined|\"\"|'')\s*[;,)\s]*$", raw[m.end():].strip()):
+                              continue
+                          fix = ('os.getenv("%s") or <default>' % key) if py else ("process.env.%s || <default>" % key)
+                          hits.append("%s:%d: env-empty-default %s (%s has an uncommented empty %s=, which defeats the fallback; "
+                                      "use `%s`, or comment the example line out)" % (path, ln, key, scope[key][0], key, fix))
+              return hits
+          # --- env-defaults check (END) ---
+
+          files = {}
+          for p in subprocess.run(["git", "ls-files", "-z"], capture_output=True).stdout.decode("utf-8", "replace").split("\0"):
+              if p and os.path.isfile(p) and not os.path.islink(p) and os.path.getsize(p) <= MAX_BYTES:
+                  files[p] = open(p, "rb").read()
+          hits = env_default_hits(files)
+          for h in hits:
+              print("::error::" + h)
+          if hits:
+              print("public-guard env-defaults: %d hit(s)." % len(hits))
+              sys.exit(1)
+          print("public-guard env-defaults: clean")
+          PY

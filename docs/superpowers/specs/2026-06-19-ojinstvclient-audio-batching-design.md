@@ -2,7 +2,7 @@
 
 **Date:** 2026-06-19
 **Status:** Design — approved parameters, pending spec review
-**Scope:** `python-sdk` only (client-side). No `inference-server` changes.
+**Scope:** `python-sdk` only (client-side). No the Ojin server changes.
 
 ## Problem
 
@@ -49,7 +49,7 @@ covers the real-world traffic without touching the server.
 
 ## Non-goals
 
-- No changes to `inference-server` (the server's existing flush/idle machinery
+- No changes to the Ojin server (the server's existing flush/idle machinery
   already handles the now-batched tails from SDK clients).
 - No change to the avatar playback path: the **original** TTS audio is still
   buffered verbatim in the `Synchronizer` per arrival. Only the resampled

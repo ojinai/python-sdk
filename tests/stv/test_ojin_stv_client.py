@@ -703,7 +703,7 @@ def test_start_turn_discards_resampler_tail() -> None:
     seconds ago. Sending it at the next ``start_turn`` lands it at the HEAD of
     the new turn's server feed, where the server renders it as near-zero speech
     frames the local buffer does not have — a constant video-late offset for
-    the whole turn (measured on staging: every natural-turn entry was offset by
+    the whole turn (measured on real sessions: every natural-turn entry was offset by
     exactly the tail's duration). The boundary must flush the filter state so
     the new turn starts clean, but the stale bytes are discarded — mirroring
     the interrupt path.

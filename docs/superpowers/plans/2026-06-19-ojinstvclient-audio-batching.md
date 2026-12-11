@@ -4,13 +4,13 @@
 
 **Goal:** Make `OjinSTVClient` combine server-bound TTS audio into larger chunks (a ~1000 ms lead per turn, ≥400 ms steady-state, with an idle-timeout tail flush) so providers that stream 40 ms chunks no longer starve the inference server or churn sub-frame residues.
 
-**Architecture:** A new pure, synchronous `SendBatcher` state machine owns the resampled 16 kHz server-bound byte buffer and decides *when* a batch is ready. `OjinSTVClient` resamples per arriving chunk (keeping the streaming resampler warm), feeds the resampled bytes to the batcher, sends whatever the batcher emits, and runs a small debounce task to flush a sub-threshold tail when TTS goes quiet. No `inference-server` changes; the avatar playback path is untouched.
+**Architecture:** A new pure, synchronous `SendBatcher` state machine owns the resampled 16 kHz server-bound byte buffer and decides *when* a batch is ready. `OjinSTVClient` resamples per arriving chunk (keeping the streaming resampler warm), feeds the resampled bytes to the batcher, sends whatever the batcher emits, and runs a small debounce task to flush a sub-threshold tail when TTS goes quiet. No the Ojin server changes; the avatar playback path is untouched.
 
 **Tech Stack:** Python 3.12+, asyncio, `uv` for deps/commands, `pytest` (+ `pytest-asyncio`), `ruff` for format/lint, `pyright` (advisory).
 
 ## Global Constraints
 
-- Scope is `python-sdk` ONLY. No changes to `inference-server` or any other service.
+- Scope is `python-sdk` ONLY. No changes to the Ojin server or any other service.
 - The avatar playback path is unchanged: the **original** TTS audio is still buffered verbatim in the `Synchronizer` per arrival; only the resampled **server-bound copy** is batched.
 - Resample **per arriving chunk** (never re-resample a batch) so the streaming `SoxrStreamResampler` keeps its filter history warm.
 - Server feed audio is mono int16 little-endian PCM at `OJIN_PERSONA_SAMPLE_RATE` = 16000 Hz ⇒ 32 bytes/ms, 1280 bytes/frame (40 ms).
