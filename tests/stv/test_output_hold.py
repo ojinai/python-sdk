@@ -304,6 +304,26 @@ async def test_timeout_discards_instead_of_releasing_late() -> None:
     assert await client.hold_output() is True  # and the next hold works
 
 
+async def test_expiry_event_is_emitted_even_if_the_discard_send_fails() -> None:
+    """Expiry event is emitted even if the discard send fails."""
+    client, fake, _tracer, ready = make_client(hold_ms=40)
+    await connect(client, ready)
+    expired = []
+    client.add_listener(STVEvent.OUTPUT_HOLD_EXPIRED, lambda **kw: expired.append(kw))
+    await client.hold_output()
+    await client.start_turn()
+    await client.send_tts_audio(HALF_SECOND, RATE, 1)
+
+    async def failing_send(message):
+        if isinstance(message, OjinDiscardOutputMessage):
+            raise ConnectionError("socket closed")
+
+    fake.send_message = failing_send
+    await asyncio.sleep(0.12)
+    assert expired == [{"max_ms": 40}]
+    assert await client.release_output() is False
+
+
 async def test_release_in_time_cancels_the_timeout() -> None:
     """Release in time cancels the timeout."""
     client, fake, _tracer, ready = make_client(hold_ms=60)

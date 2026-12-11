@@ -586,8 +586,12 @@ class OjinSTVWebRTCClient(OutboundFeedMixin):
         self._tracer.instant(
             "to_server", "hold_output_expired", args={"max_ms": max_ms}
         )
-        await self._retire_held_turn(send_discard=True)
-        await self._events.emit(STVEvent.OUTPUT_HOLD_EXPIRED, max_ms=max_ms)
+        try:
+            await self._retire_held_turn(send_discard=True)
+        except Exception:
+            logger.exception("discardOutput send failed after the hold expired")
+        finally:
+            await self._events.emit(STVEvent.OUTPUT_HOLD_EXPIRED, max_ms=max_ms)
 
     def _is_speaking(self) -> bool:
         """Whether the current turn still has speech to cancel server-side."""
