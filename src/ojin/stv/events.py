@@ -29,6 +29,7 @@ class STVEvent(Enum):
     BOT_STARTED_SPEAKING = "bot_started_speaking"
     BOT_STOPPED_SPEAKING = "bot_stopped_speaking"
     INTERRUPTED = "interrupted"
+    OUTPUT_HOLD_EXPIRED = "output_hold_expired"  # args: max_ms
     ERROR = "error"  # args: message, fatal
     CLOSED = "closed"
 

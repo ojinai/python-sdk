@@ -20,6 +20,7 @@ from ojin.entities.interaction_messages import (
     InteractionInputMessage,
     InteractionResponseMessage,
 )
+from ojin.entities.session_messages import MessageType, OutputControlMessage
 
 
 class FrameType(IntEnum):
@@ -177,6 +178,39 @@ class OjinCancelInteractionMessage(OjinMessage):
         return CancelInteractionInput(
             timestamp=int(time.time() * 1000),
         )
+
+
+class OjinHoldOutputMessage(OjinMessage):
+    """Ask the server to hold the next speech turn's output until released.
+
+    Optional protocol extension: send it only when ``sessionReady`` advertised
+    ``hold_output_max_ms``. A server that does not know it ignores it.
+    """
+
+    def to_proxy_message(self) -> OutputControlMessage:
+        """Return the ``{"type": "holdOutput"}`` wire message."""
+        return OutputControlMessage(type=MessageType.HOLD_OUTPUT)
+
+
+class OjinReleaseOutputMessage(OjinMessage):
+    """Let a held turn's already rendered output out now."""
+
+    def to_proxy_message(self) -> OutputControlMessage:
+        """Return the ``{"type": "releaseOutput"}`` wire message."""
+        return OutputControlMessage(type=MessageType.RELEASE_OUTPUT)
+
+
+class OjinDiscardOutputMessage(OjinMessage):
+    """Retire a held turn unseen (the server runs its cancel path).
+
+    Unlike :class:`OjinCancelInteractionMessage` it is meant for a turn that was
+    never heard, so a client sends it even when it would not consider itself
+    speaking.
+    """
+
+    def to_proxy_message(self) -> OutputControlMessage:
+        """Return the ``{"type": "discardOutput"}`` wire message."""
+        return OutputControlMessage(type=MessageType.DISCARD_OUTPUT)
 
 
 class OjinEndInteractionMessage(OjinMessage):

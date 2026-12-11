@@ -21,7 +21,11 @@ import math
 from collections import deque
 from typing import Optional
 
-from ojin.ojin_client_messages import IOjinClient, OjinAudioInputMessage
+from ojin.ojin_client_messages import (
+    IOjinClient,
+    OjinAudioInputMessage,
+    OjinHoldOutputMessage,
+)
 from ojin.stv.config import STVConfig
 from ojin.stv.resampler import Resampler
 from ojin.stv.send_batcher import SendBatcher
@@ -36,6 +40,22 @@ logger = logging.getLogger(__name__)
 FEED_SAMPLE_RATE = 16_000
 _DEFAULT_INITIAL_CHUNK_MS = 1000
 _MAX_SERVER_INITIAL_CHUNK_MS = 8000
+_MAX_HOLD_OUTPUT_MS = 60_000
+
+# Output-hold states (see OutboundFeedMixin._hold_state and the STV webrtc
+# client's hold_output / release_output / discard_output):
+#   none     no hold requested
+#   next     requested; binds to the next turn that opens (earlier audio still
+#            queued belongs to the previous turn and goes out unheld)
+#   bound    requested for the open turn; holdOutput is sent right before the
+#            turn's first audio payload reaches the wire
+#   held     holdOutput is on the wire; the hold timeout is running
+#   expired  the timeout discarded the turn; the caller's release is refused
+HOLD_NONE = "none"
+HOLD_NEXT = "next"
+HOLD_BOUND = "bound"
+HOLD_HELD = "held"
+HOLD_EXPIRED = "expired"
 
 
 class OutboundFeedMixin:
@@ -114,6 +134,12 @@ class OutboundFeedMixin:
         self._interrupt_deferred: list[tuple] = []
         self._deferring_input = False
 
+        # Output hold: the server's advertised bound (None = capability absent)
+        # and this client's request state.
+        self._hold_max_ms: Optional[int] = None
+        self._hold_state = HOLD_NONE
+        self._hold_expiry_task: Optional[asyncio.Task] = None
+
     def _feed_chunk_bytes(self, duration_ms: int) -> int:
         if self._config.server_feed_fixed_chunk_size:
             # Round up to whole PCM16 samples so packets never split a sample.
@@ -133,6 +159,15 @@ class OutboundFeedMixin:
             else:
                 initial_ms = _DEFAULT_INITIAL_CHUNK_MS
         self._batcher.set_initial_chunk_bytes(self._feed_chunk_bytes(initial_ms))
+        hold_ms = (parameters or {}).get("hold_output_max_ms")
+        if (
+            isinstance(hold_ms, int)
+            and not isinstance(hold_ms, bool)
+            and 0 < hold_ms <= _MAX_HOLD_OUTPUT_MS
+        ):
+            self._hold_max_ms = hold_ms
+        else:
+            self._hold_max_ms = None
 
     # ------------------------------------------------------------------
     # Host seams
@@ -317,6 +352,8 @@ class OutboundFeedMixin:
 
     async def _send_audio_now(self, pcm: bytes) -> None:
         """Queue one server-bound audio payload and record its audio duration."""
+        if self._hold_state == HOLD_BOUND:
+            await self._send_hold_before_audio()
         await self._client.send_message(OjinAudioInputMessage(audio_int16_bytes=pcm))
         self._server_fed_ms += len(pcm) / self._bytes_per_ms
         self._tracer.instant(
@@ -324,6 +361,41 @@ class OutboundFeedMixin:
             "audio_queued",
             args={"bytes": len(pcm), "duration_ms": len(pcm) / self._bytes_per_ms},
         )
+
+    async def _send_hold_before_audio(self) -> None:
+        """Put ``holdOutput`` on the wire ahead of the open turn's first audio.
+
+        The state flips before the await, so a concurrent sender sees ``held``
+        and goes straight to its own audio. The hold is queued in order with the
+        audio (behind the previous turn's tail, ahead of this turn's first
+        payload). If the send fails the request is dropped and the turn plays
+        unheld.
+        """
+        self._hold_state = HOLD_HELD
+        try:
+            await self._client.send_message(OjinHoldOutputMessage())
+        except Exception:
+            self._hold_state = HOLD_NONE
+            logger.exception("holdOutput send failed — the turn will not be held")
+            return
+        self._tracer.instant("to_server", "hold_output_sent")
+        self._start_hold_expiry()
+
+    def _start_hold_expiry(self) -> None:
+        """Start the hard timeout that discards a hold the caller never released."""
+        self._cancel_hold_expiry()
+        max_ms = self._hold_max_ms
+        if max_ms is not None:
+            self._hold_expiry_task = asyncio.create_task(self._hold_expiry(max_ms))
+
+    def _cancel_hold_expiry(self) -> None:
+        task, self._hold_expiry_task = self._hold_expiry_task, None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _hold_expiry(self, max_ms: int) -> None:
+        """Discard the held turn once the advertised bound has passed."""
+        raise NotImplementedError
 
     def _record_audio_sent(
         self, byte_count: int, queue_wait_ms: float, send_ms: float

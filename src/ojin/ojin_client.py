@@ -45,9 +45,12 @@ from ojin.ojin_client_messages import (
     IOjinClient,
     OjinAudioInputMessage,
     OjinCancelInteractionMessage,
+    OjinDiscardOutputMessage,
     OjinEndInteractionMessage,
+    OjinHoldOutputMessage,
     OjinInteractionResponseMessage,
     OjinMessage,
+    OjinReleaseOutputMessage,
     OjinSessionReadyMessage,
     OjinSessionReadyPing,
     OjinTextInputMessage,
@@ -599,16 +602,24 @@ class OjinClient(IOjinClient):
         if self._inference_server_ready is not True:
             raise ConnectionError("Inference Server is not ready to receive messages")
 
-        if isinstance(message, OjinCancelInteractionMessage):
+        if isinstance(
+            message, (OjinCancelInteractionMessage, OjinDiscardOutputMessage)
+        ):
             self._outbound_generation += 1
             self._cancelled = True
             # Drop any audio still queued to be sent for the turn being cancelled:
             # the generation also retires the sender's current message when a
-            # cancel finishes before its pacing sleep or socket send returns.
+            # cancel finishes before its pacing sleep or socket send returns. A
+            # discard retires a held turn the same way.
             self._drain_client_messages()
-            cancel_input = CancelInteractionMessage(payload=message.to_proxy_message())
+            if isinstance(message, OjinDiscardOutputMessage):
+                wire = message.to_proxy_message().model_dump_json()
+            else:
+                wire = CancelInteractionMessage(
+                    payload=message.to_proxy_message()
+                ).model_dump_json()
 
-            await self._ws.send(cancel_input.model_dump_json())
+            await self._ws.send(wire)
 
             self._drain_response_messages()
 
@@ -620,9 +631,22 @@ class OjinClient(IOjinClient):
             await self._ws.send(message.model_dump_json())
             return
 
+        if isinstance(message, OjinReleaseOutputMessage):
+            # Written at once, not queued behind paced audio: a release that
+            # waited for the turn's audio to drain would hold the turn longer.
+            await self._ws.send(message.to_proxy_message().model_dump_json())
+            return
+
         if isinstance(
             message,
-            (OjinAudioInputMessage, OjinTextInputMessage, OjinEndInteractionMessage),
+            (
+                OjinAudioInputMessage,
+                OjinTextInputMessage,
+                OjinEndInteractionMessage,
+                # Queued with the audio so it can never overtake the previous
+                # turn's still-queued tail.
+                OjinHoldOutputMessage,
+            ),
         ):
             await self._pending_client_messages_queue.put((message, time.monotonic()))
             return
@@ -705,9 +729,10 @@ class OjinClient(IOjinClient):
                 text_message = message.to_proxy_message()
                 await self._ws.send(text_message.to_bytes())
 
-            elif isinstance(message, OjinEndInteractionMessage):
-                end_interaction_message = message.to_proxy_message()
-                await self._ws.send(end_interaction_message.model_dump_json())
+            elif isinstance(
+                message, (OjinEndInteractionMessage, OjinHoldOutputMessage)
+            ):
+                await self._ws.send(message.to_proxy_message().model_dump_json())
 
     async def receive_message(self) -> BaseModel | None:
         """Receive the next message from the OJIN STV service.

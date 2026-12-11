@@ -479,6 +479,30 @@ class OjinSTVClient(OutboundFeedMixin):
             return
         await super().send_tts_audio(pcm, sample_rate, num_channels)
 
+    @property
+    def output_hold_max_ms(self) -> Optional[int]:
+        """The server's output-hold bound in ms; ``None`` when not offered.
+
+        Only direct-WebRTC sessions can hold output.
+        """
+        return self._webrtc.output_hold_max_ms if self._webrtc is not None else None
+
+    async def hold_output(self) -> bool:
+        """Request an output hold for the next turn (see the WebRTC engine)."""
+        return await self._webrtc.hold_output() if self._webrtc is not None else False
+
+    async def release_output(self) -> bool:
+        """Release the held turn; ``False`` means it expired (see the engine)."""
+        return (
+            await self._webrtc.release_output() if self._webrtc is not None else False
+        )
+
+    async def discard_output(self) -> bool:
+        """Discard the held turn unheard (see the engine)."""
+        return (
+            await self._webrtc.discard_output() if self._webrtc is not None else False
+        )
+
     async def interrupt(self) -> bool:
         """Barge-in: fade the current turn and cancel it server-side if playing.
 
