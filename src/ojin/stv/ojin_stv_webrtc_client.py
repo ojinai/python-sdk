@@ -506,7 +506,9 @@ class OjinSTVWebRTCClient(OutboundFeedMixin):
         opens; ``holdOutput`` goes on the wire right before that turn's first
         audio payload, after any audio of the previous turn. Resolve it with
         :meth:`release_output` or :meth:`discard_output`; a hold nobody
-        resolves is discarded after the advertised bound (``OUTPUT_HOLD_EXPIRED``).
+        resolves is discarded after the advertised bound (``OUTPUT_HOLD_EXPIRED``);
+        after that, call :meth:`release_output` (``False``) or :meth:`discard_output`
+        to clear the expired hold before requesting another.
         """
         if self._hold_max_ms is None or not self._feed_gate_open() or self._closed:
             return False

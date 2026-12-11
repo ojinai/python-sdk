@@ -366,9 +366,10 @@ class OutboundFeedMixin:
         """Put ``holdOutput`` on the wire ahead of the open turn's first audio.
 
         The state flips before the await, so a concurrent sender sees ``held``
-        and goes straight to its own audio; the hold is written directly while
-        audio is only queued, so it always reaches the socket first. If the
-        send fails the request is dropped and the turn plays unheld.
+        and goes straight to its own audio. The hold is queued in order with the
+        audio (behind the previous turn's tail, ahead of this turn's first
+        payload). If the send fails the request is dropped and the turn plays
+        unheld.
         """
         self._hold_state = HOLD_HELD
         try:

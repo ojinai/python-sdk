@@ -18,12 +18,12 @@ All notable changes to `ojin-client` are documented here. The format follows
   three client methods: `hold_output()` (refuses and sends nothing unless the key
   was advertised, the session is open and the avatar is idle), `release_output()`
   and `discard_output()`. `holdOutput` goes on the wire right before the audio
-  payload that opens the turn, after the previous turn's batched tail, so it always
-  precedes that turn's audio; `releaseOutput` and `discardOutput` are written at
-  once, not behind paced audio. `discard_output()` also drops the turn's unsent
+  payload that opens the turn, queued in order behind the previous turn's batched tail,
+  so it always precedes that turn's audio; `releaseOutput` and `discardOutput` are
+  written at once, not behind paced audio. `discard_output()` also drops the turn's unsent
   audio and ends the turn locally. A hold nobody resolves is discarded at the
   advertised bound and `STVEvent.OUTPUT_HOLD_EXPIRED` is emitted; `release_output()`
-  then returns `False`. A barge-in clears the hold. Servers that do not advertise the
+  then returns `False`. A barge-in clears the hold, except a request still waiting for its turn to open. After an expiry `hold_output()` is refused until the caller resolves the expired hold with `release_output()` (returns `False`) or `discard_output()`. `hold_output()` is also refused while the previous turn's audio is still queued or playing. Servers that do not advertise the
   key never see any of this.
 
 ## 0.12.4 - 2026-11-11

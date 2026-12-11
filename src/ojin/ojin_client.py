@@ -631,16 +631,22 @@ class OjinClient(IOjinClient):
             await self._ws.send(message.model_dump_json())
             return
 
-        if isinstance(message, (OjinHoldOutputMessage, OjinReleaseOutputMessage)):
+        if isinstance(message, OjinReleaseOutputMessage):
             # Written at once, not queued behind paced audio: a release that
             # waited for the turn's audio to drain would hold the turn longer.
-            # The STV client orders the hold before the turn's first audio.
             await self._ws.send(message.to_proxy_message().model_dump_json())
             return
 
         if isinstance(
             message,
-            (OjinAudioInputMessage, OjinTextInputMessage, OjinEndInteractionMessage),
+            (
+                OjinAudioInputMessage,
+                OjinTextInputMessage,
+                OjinEndInteractionMessage,
+                # Queued with the audio so it can never overtake the previous
+                # turn's still-queued tail.
+                OjinHoldOutputMessage,
+            ),
         ):
             await self._pending_client_messages_queue.put((message, time.monotonic()))
             return
@@ -723,9 +729,10 @@ class OjinClient(IOjinClient):
                 text_message = message.to_proxy_message()
                 await self._ws.send(text_message.to_bytes())
 
-            elif isinstance(message, OjinEndInteractionMessage):
-                end_interaction_message = message.to_proxy_message()
-                await self._ws.send(end_interaction_message.model_dump_json())
+            elif isinstance(
+                message, (OjinEndInteractionMessage, OjinHoldOutputMessage)
+            ):
+                await self._ws.send(message.to_proxy_message().model_dump_json())
 
     async def receive_message(self) -> BaseModel | None:
         """Receive the next message from the OJIN STV service.
