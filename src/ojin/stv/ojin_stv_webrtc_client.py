@@ -59,12 +59,21 @@ from ojin.ojin_client_messages import (
     FrameType,
     IOjinClient,
     OjinCancelInteractionMessage,
+    OjinDiscardOutputMessage,
     OjinInteractionResponseMessage,
+    OjinReleaseOutputMessage,
     OjinSessionReadyMessage,
     OjinSessionReadyPing,
     OjinWebRTCStatusMessage,
 )
-from ojin.stv._outbound_feed import OutboundFeedMixin
+from ojin.stv._outbound_feed import (
+    HOLD_BOUND,
+    HOLD_EXPIRED,
+    HOLD_HELD,
+    HOLD_NEXT,
+    HOLD_NONE,
+    OutboundFeedMixin,
+)
 from ojin.stv.config import STVConfig, WebRTCSettings
 from ojin.stv.events import EventEmitter, STVEvent
 from ojin.stv.resampler import Resampler, default_resampler
@@ -348,6 +357,8 @@ class OjinSTVWebRTCClient(OutboundFeedMixin):
         self._watchdog_task = None
         if was_initialized:
             self._tracer.span("lifecycle", "session", self._tr_session_start)
+        self._hold_state = HOLD_NONE
+        self._cancel_hold_expiry()
         await self._stop_feed_tasks()
         # Flush the owed tail only when direct mode actually opened; while the
         # outcome was pending (or after a failure) the wire must stay silent
@@ -396,6 +407,10 @@ class OjinSTVWebRTCClient(OutboundFeedMixin):
             "tts_input", "tts_started", args={"turn_id": self._turn_id}
         )
         await self._drain_batch_at_turn_boundary()
+        # After the drain: the previous turn's tail goes out unheld, and the
+        # hold binds to the audio of the turn that just opened.
+        if self._hold_state == HOLD_NEXT:
+            self._hold_state = HOLD_BOUND
 
     async def _send_tts_audio_core(
         self, pcm: bytes, sample_rate: int, num_channels: int
@@ -450,6 +465,11 @@ class OjinSTVWebRTCClient(OutboundFeedMixin):
         self._interruption_ongoing = True
         self._turn_active = False
         self._turn_audio_fed = False
+        # The cancel clears the server's hold and drops queued audio. A request
+        # still waiting for the next turn is not about this one and survives.
+        if self._hold_state != HOLD_NEXT:
+            self._hold_state = HOLD_NONE
+            self._cancel_hold_expiry()
         await self._client.send_message(OjinCancelInteractionMessage())
         if self._config.server_feed_batching_enabled:
             self._batcher.reset()
@@ -461,6 +481,117 @@ class OjinSTVWebRTCClient(OutboundFeedMixin):
         self._tracer.instant("interruption", "cancel_sent")
         await self._events.emit(STVEvent.INTERRUPTED)
         return True
+
+    # ------------------------------------------------------------------
+    # Output hold (optional server capability)
+    # ------------------------------------------------------------------
+
+    @property
+    def output_hold_max_ms(self) -> Optional[int]:
+        """The server's hold bound in ms, or ``None`` when it offers no hold.
+
+        Read from ``sessionReady.parameters.hold_output_max_ms``; the key is
+        present only when the deployment enabled the feature.
+        """
+        return self._hold_max_ms
+
+    async def hold_output(self) -> bool:
+        """Ask the server to hold the next turn's output until released.
+
+        Returns ``False`` and sends nothing unless the server advertised
+        ``hold_output_max_ms``, direct mode is open, no hold is already
+        requested, and nothing is still being spoken or queued (a hold request
+        while the avatar speaks is ignored by the server, which would let the
+        turn play unheld). On ``True`` the request binds to the next turn that
+        opens; ``holdOutput`` goes on the wire right before that turn's first
+        audio payload, after any audio of the previous turn. Resolve it with
+        :meth:`release_output` or :meth:`discard_output`; a hold nobody
+        resolves is discarded after the advertised bound (``OUTPUT_HOLD_EXPIRED``);
+        after that, call :meth:`release_output` (``False``) or :meth:`discard_output`
+        to clear the expired hold before requesting another.
+        """
+        if self._hold_max_ms is None or not self._feed_gate_open() or self._closed:
+            return False
+        if self._hold_state != HOLD_NONE or self._feed_pending or self._is_speaking():
+            return False
+        if self._turn_active and self._waiting_for_first_tts:
+            self._hold_state = HOLD_BOUND
+        else:
+            self._hold_state = HOLD_NEXT
+        self._tracer.instant("to_server", "hold_output_requested")
+        return True
+
+    async def release_output(self) -> bool:
+        """Let the held turn be heard. ``False`` means it must not be (expired).
+
+        Before the turn's first audio reached the wire nothing was ever held,
+        so this only withdraws the request and returns ``True``. After the
+        timeout discarded the turn it returns ``False``: the caller must treat
+        the turn as discarded, not as released late. With no hold requested it
+        also returns ``False`` and sends nothing.
+        """
+        state, self._hold_state = self._hold_state, HOLD_NONE
+        if state == HOLD_NONE:
+            return False
+        self._cancel_hold_expiry()
+        if state == HOLD_EXPIRED:
+            return False
+        if state == HOLD_HELD and self._feed_gate_open():
+            await self._client.send_message(OjinReleaseOutputMessage())
+            self._tracer.instant("to_server", "release_output_sent")
+        return True
+
+    async def discard_output(self) -> bool:
+        """Retire the held turn unheard; ``False`` when no hold was requested.
+
+        Drops the turn's unsent audio on the client (batcher, lead-gated queue,
+        resampler tail, queued sends) and ends the turn locally, so late TTS
+        audio of the discarded turn is dropped instead of starting a new one.
+        If ``holdOutput`` reached the server, ``discardOutput`` follows and the
+        server runs its cancel path. Unlike :meth:`interrupt` it acts on a turn
+        that never started speaking.
+        """
+        state, self._hold_state = self._hold_state, HOLD_NONE
+        if state == HOLD_NONE:
+            return False
+        self._cancel_hold_expiry()
+        if state in (HOLD_NEXT, HOLD_EXPIRED):
+            return True
+        await self._retire_held_turn(send_discard=state == HOLD_HELD)
+        return True
+
+    async def _retire_held_turn(self, *, send_discard: bool) -> None:
+        """End the open turn locally and, if the server holds it, discard there."""
+        self._turn_active = False
+        self._turn_audio_fed = False
+        if send_discard and self._feed_gate_open():
+            self._interruption_ongoing = True
+            await self._client.send_message(OjinDiscardOutputMessage())
+            self._tr_interrupt_start = self._tracer.mark()
+            self._tracer.instant("to_server", "discard_output_sent")
+        if self._config.server_feed_batching_enabled:
+            self._batcher.reset()
+        self._feed_pending.clear()
+        self._server_fed_ms = self._played_real_ms
+        self._feed_wake.set()
+        self._flush_resampler()
+
+    async def _hold_expiry(self, max_ms: int) -> None:
+        """Discard a held turn the caller never released, at the advertised bound."""
+        await asyncio.sleep(max_ms / 1000.0)
+        if self._hold_state != HOLD_HELD or self._closed:
+            return
+        self._hold_state = HOLD_EXPIRED
+        self._hold_expiry_task = None
+        self._tracer.instant(
+            "to_server", "hold_output_expired", args={"max_ms": max_ms}
+        )
+        try:
+            await self._retire_held_turn(send_discard=True)
+        except Exception:
+            logger.exception("discardOutput send failed after the hold expired")
+        finally:
+            await self._events.emit(STVEvent.OUTPUT_HOLD_EXPIRED, max_ms=max_ms)
 
     def _is_speaking(self) -> bool:
         """Whether the current turn still has speech to cancel server-side."""
