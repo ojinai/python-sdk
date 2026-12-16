@@ -489,6 +489,7 @@ async def main(pcm_16k_mono: bytes) -> None:
 ## Troubleshooting
 
 - **`No backend servers available`** — capacity is momentarily exhausted; retry shortly. Surfaced as an `ERROR` event with code `NO_BACKEND_SERVER_AVAILABLE`.
+- **`VOICE_ONLY_SAFE`** — the service could not start the avatar and allows the caller to continue with voice only. The session ends with a fatal `ERROR` event with this code; an app with its own voice path can continue the conversation there. The client logs it as a warning, not an error.
 - **Avatar mouth stays still / only idle frames** — the server is starved of audio and can't sustain 25 fps speech, so it emits idle frames in between. `OjinSTVClient` shapes the input to prevent this (see **Input shaping** above); it should only surface if you set `server_feed_batching_enabled=False` or drive the low-level `OjinClient` — then send a ~1 s lead up front, followed by the largest chunks you can.
 - **`Inference Server is not ready`** (low-level) — wait for `OjinSessionReadyMessage` before calling `send_message()`.
 - **Choppy playback** — keep the event loop free; the SDK already decodes JPEG off-loop, but heavy synchronous work in your frame handlers will stall the 40 ms tick. Enable `STVConfig(lipsync_trace_enabled=True)` to inspect per-tick timing.

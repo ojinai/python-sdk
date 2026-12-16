@@ -805,7 +805,7 @@ async def test_voice_only_signal_logs_one_warning_and_no_traceback(caplog) -> No
     """VOICE_ONLY_SAFE is a planned outcome: queued, logged once as a warning."""
     with caplog.at_level(logging.DEBUG, logger="ojin.ojin_client"):
         queued = await _run_receive_loop(
-            [_error_response("VOICE_ONLY_SAFE", "no avatar capacity")], 1000, ""
+            [_error_response("VOICE_ONLY_SAFE", "no avatar capacity")], 1013, ""
         )
 
     assert [m.payload.code for m in queued] == ["VOICE_ONLY_SAFE"]
@@ -831,8 +831,31 @@ async def test_server_error_logs_one_error_and_no_traceback(caplog) -> None:
     assert records[0].error_code == "BACKEND_UNAVAILABLE"
 
 
+async def test_no_backend_servers_logs_one_error_and_no_traceback(caplog) -> None:
+    """The plain-text "No backend servers" error is queued and logged once."""
+    with caplog.at_level(logging.DEBUG, logger="ojin.ojin_client"):
+        queued = await _run_receive_loop(
+            ["No backend servers available. Please try again later."], 1013, ""
+        )
+
+    assert [m.payload.code for m in queued] == ["NO_BACKEND_SERVER_AVAILABLE"]
+    records = _client_records(caplog)
+    assert [r.levelno for r in records] == [logging.ERROR]
+    assert records[0].exc_info is None
+
+
+async def test_server_error_ends_the_session_before_later_messages() -> None:
+    """The receive loop stops at the error: a later sessionReady is not queued."""
+    ready = json.dumps({"type": "sessionReady", "payload": {"parameters": {}}})
+    queued = await _run_receive_loop(
+        [_error_response("VOICE_ONLY_SAFE", "no avatar capacity"), ready], 1013, ""
+    )
+
+    assert [type(m) for m in queued] == [ErrorResponseMessage]
+
+
 async def test_server_error_still_raises_a_runtime_error() -> None:
-    """A caller that catches RuntimeError from the handler keeps working."""
+    """The private handler still raises a RuntimeError subclass on a server error."""
     client = _client()
     with pytest.raises(RuntimeError, match="Error in Inference Server received"):
         await client._handle_server_message(

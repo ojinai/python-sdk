@@ -64,16 +64,17 @@ logger = logging.getLogger(__name__)
 # Error codes the service sends for a planned outcome, not a failure. The session
 # ends as for any other errorResponse, but the client logs these as a warning, so an
 # error monitor that collects error-level records does not count them as failures.
-# VOICE_ONLY_SAFE: the service has no avatar capacity and tells the client to go on
-# without video.
+# VOICE_ONLY_SAFE: the service could not start the avatar and allows the caller to
+# continue with voice only. This client still ends the session.
 _EXPECTED_SERVER_ERROR_CODES: frozenset[str] = frozenset({"VOICE_ONLY_SAFE"})
 
 
 class _ServerResponseError(RuntimeError):
-    """The server sent an ``errorResponse``.
+    """The server reported an error: an ``errorResponse``, or "No backend servers".
 
-    The message is already queued for the consumer and logged once, so the receive
-    loop ends on it with no second log line and no traceback.
+    The error is already queued for the consumer as an ``ErrorResponseMessage`` and
+    logged once, so the receive loop ends on it with no second log line and no
+    traceback.
     """
 
 
@@ -491,7 +492,7 @@ class OjinClient(IOjinClient):
                         )
                     )
                 )
-                raise RuntimeError(message)
+                raise _ServerResponseError(message)
 
             try:
                 data = json.loads(message)
