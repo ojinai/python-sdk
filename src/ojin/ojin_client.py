@@ -61,6 +61,21 @@ T = TypeVar("T", bound=OjinMessage)
 
 logger = logging.getLogger(__name__)
 
+# Error codes the service sends for a planned outcome, not a failure. The session
+# ends as for any other errorResponse, but the client logs these as a warning, so an
+# error monitor that collects error-level records does not count them as failures.
+# VOICE_ONLY_SAFE: the service has no avatar capacity and tells the client to go on
+# without video.
+_EXPECTED_SERVER_ERROR_CODES: frozenset[str] = frozenset({"VOICE_ONLY_SAFE"})
+
+
+class _ServerResponseError(RuntimeError):
+    """The server sent an ``errorResponse``.
+
+    The message is already queued for the consumer and logged once, so the receive
+    loop ends on it with no second log line and no traceback.
+    """
+
 
 def _configure_tcp_nodelay(ws: ClientConnection) -> None:
     """Enable TCP_NODELAY on the WebSocket transport socket for lower latency."""
@@ -377,6 +392,9 @@ class OjinClient(IOjinClient):
         except (ConnectionClosedOK, ConnectionClosedError) as e:
             if self._running:  # Only log if we didn't initiate the close
                 logger.error("WebSocket connection closed: %s", e)
+        except _ServerResponseError:
+            # Logged once where it arrived, and the consumer has the message.
+            pass
         except Exception as e:
             logger.exception("Error in WebSocket receive loop: %s", e)
         finally:
@@ -540,14 +558,48 @@ class OjinClient(IOjinClient):
 
                 if isinstance(msg, ErrorResponseMessage):
                     self._error_reported = True
-                    raise RuntimeError(f"Error in Inference Server received: {msg}")
+                    self._log_server_error(msg)
+                    raise _ServerResponseError(
+                        f"Error in Inference Server received: {msg}"
+                    )
 
             else:
                 logger.warning("Unknown message type: %s", msg_type)
 
+        except _ServerResponseError:
+            raise
         except Exception as e:
             logger.exception("Error handling message: %s", e)
             raise RuntimeError(e) from e
+
+    def _log_server_error(self, msg: ErrorResponseMessage) -> None:
+        """Log a server ``errorResponse`` once, without a traceback.
+
+        The traceback would show only the client's own ``raise``, not the cause on
+        the server. A code in ``_EXPECTED_SERVER_ERROR_CODES`` is a planned outcome
+        and logs as a warning; any other code logs as an error.
+
+        Args:
+            msg: The error response the server sent.
+
+        """
+        error = msg.payload
+        extra = {
+            "component": "ojin_client",
+            "error_code": error.code,
+            "error_message": error.message,
+            "config_id": self.config_id,
+            "active_interaction_id": self._active_interaction_id,
+        }
+        if error.code in _EXPECTED_SERVER_ERROR_CODES:
+            logger.warning(
+                "Server ended the session with %s: %s",
+                error.code,
+                error.message,
+                extra=extra,
+            )
+        else:
+            logger.error("Error in Inference Server received: %s", msg, extra=extra)
 
     async def _dispatch_webrtc_status(self, data: dict) -> None:
         """Parse a ``webrtcStatus`` message and deliver it to the callback.
