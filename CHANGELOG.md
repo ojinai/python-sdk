@@ -6,6 +6,20 @@ All notable changes to `ojin-client` are documented here. The format follows
 
 ## Unreleased
 
+## 0.12.6 - 2026-12-16
+
+### Fixed
+
+- A server `errorResponse` and the "No backend servers available" message are
+  now logged once, without a traceback. Before, the client logged them again
+  with `logger.exception` in the message handler and in the receive loop, and
+  the traceback showed only the client's own `raise`. The code `VOICE_ONLY_SAFE`
+  (the service could not start the avatar and allows the caller to continue with
+  voice only) now logs as a warning, so error monitors stop counting it as a
+  failure; any other code still logs as an error. Callers see no change: the
+  queued `ErrorResponseMessage` and the `STVEvent.ERROR` are the same, and the
+  session still ends.
+
 ## 0.12.5 - 2026-12-11
 
 ### Added

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import logging
 
 import pytest
 
@@ -779,3 +780,88 @@ async def test_bare_session_ping_is_still_a_ping() -> None:
     msg = client._available_response_messages_queue.get_nowait()
     assert isinstance(msg, OjinSessionReadyPing)
     assert (msg.phase, msg.elapsed_ms) == (None, None)
+
+
+def _error_response(code: str, message: str) -> str:
+    """Return the wire text of a server ``errorResponse``."""
+    return json.dumps(
+        {
+            "type": "errorResponse",
+            "payload": {"code": code, "message": message, "timestamp": 1789000000000},
+        }
+    )
+
+
+def _client_records(caplog) -> list[logging.LogRecord]:
+    """Return the client's own records at warning level or above."""
+    return [
+        r
+        for r in caplog.records
+        if r.name == "ojin.ojin_client" and r.levelno >= logging.WARNING
+    ]
+
+
+async def test_voice_only_signal_logs_one_warning_and_no_traceback(caplog) -> None:
+    """VOICE_ONLY_SAFE is a planned outcome: queued, logged once as a warning."""
+    with caplog.at_level(logging.DEBUG, logger="ojin.ojin_client"):
+        queued = await _run_receive_loop(
+            [_error_response("VOICE_ONLY_SAFE", "no avatar capacity")], 1013, ""
+        )
+
+    assert [m.payload.code for m in queued] == ["VOICE_ONLY_SAFE"]
+    records = _client_records(caplog)
+    assert [r.levelno for r in records] == [logging.WARNING]
+    assert records[0].exc_info is None
+    assert records[0].error_code == "VOICE_ONLY_SAFE"
+
+
+async def test_server_error_logs_one_error_and_no_traceback(caplog) -> None:
+    """Any other code stays an error, logged once, with no client traceback."""
+    with caplog.at_level(logging.DEBUG, logger="ojin.ojin_client"):
+        queued = await _run_receive_loop(
+            [_error_response("BACKEND_UNAVAILABLE", "No GPU became available")],
+            1013,
+            "",
+        )
+
+    assert [m.payload.code for m in queued] == ["BACKEND_UNAVAILABLE"]
+    records = _client_records(caplog)
+    assert [r.levelno for r in records] == [logging.ERROR]
+    assert records[0].exc_info is None
+    assert records[0].error_code == "BACKEND_UNAVAILABLE"
+
+
+async def test_no_backend_servers_logs_one_error_and_no_traceback(caplog) -> None:
+    """The plain-text "No backend servers" error is queued and logged once."""
+    with caplog.at_level(logging.DEBUG, logger="ojin.ojin_client"):
+        queued = await _run_receive_loop(
+            ["No backend servers available. Please try again later."], 1013, ""
+        )
+
+    assert [m.payload.code for m in queued] == ["NO_BACKEND_SERVER_AVAILABLE"]
+    records = _client_records(caplog)
+    assert [r.levelno for r in records] == [logging.ERROR]
+    assert records[0].exc_info is None
+
+
+async def test_server_error_ends_the_session_before_later_messages() -> None:
+    """The receive loop stops at the error: a later sessionReady is not queued."""
+    ready = json.dumps({"type": "sessionReady", "payload": {"parameters": {}}})
+    queued = await _run_receive_loop(
+        [_error_response("VOICE_ONLY_SAFE", "no avatar capacity"), ready], 1013, ""
+    )
+
+    assert [type(m) for m in queued] == [ErrorResponseMessage]
+
+
+async def test_server_error_still_raises_a_runtime_error() -> None:
+    """The private handler still raises a RuntimeError subclass on a server error."""
+    client = _client()
+    with pytest.raises(RuntimeError, match="Error in Inference Server received"):
+        await client._handle_server_message(
+            _error_response("VOICE_ONLY_SAFE", "no avatar capacity")
+        )
+
+    assert client._error_reported
+    queued = client._available_response_messages_queue.get_nowait()
+    assert isinstance(queued, ErrorResponseMessage)
